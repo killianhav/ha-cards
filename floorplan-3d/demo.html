@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Floorplan 3D Demo</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { margin: 0; height: 100%; background: #111; font-family: system-ui, sans-serif; }
+    floorplan-3d-card { display: block; height: 100vh; }
+    .sim { position: fixed; top: 14px; right: 14px; z-index: 10; display: flex; flex-direction: column; gap: 6px; padding: 10px;
+      background: rgba(20, 22, 26, .85); border-radius: 12px; color: #ddd; font-size: 12px; box-shadow: 0 4px 18px rgba(0,0,0,.4); }
+    .sim label { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .sim select, .sim button { background: #2a2e34; color: #fff; border: 0; border-radius: 6px; padding: 4px 6px; font: inherit; cursor: pointer; }
+    .sim summary { cursor: pointer; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <floorplan-3d-card></floorplan-3d-card>
+  <details class="sim">
+    <summary>Simulate</summary>
+    <label>Weather <select id="weather"></select></label>
+    <label>Time <select id="time"><option value="12">Midday</option><option value="19">Evening</option><option value="23">Night</option></select></label>
+    <button data-toggle="binary_sensor.doorbell_visitor">Ring doorbell</button>
+    <button data-lights="light.left_up_cabin_light,light.left_down_cabin_light,light.right_up_cabin_light,light.right_down_cabin_light,light.cabin_shed_leds_shed_led_strip,light.shed_light_3">Cabin lights</button>
+    <button data-toggle="binary_sensor.front_door">Front door</button>
+    <button data-toggle="binary_sensor.office_window">Office window</button>
+    <button data-toggle="binary_sensor.laverna_hallway_md">Hallway motion</button>
+    <button id="vacall">Vacuum: clean all</button>
+    <button data-toggle="media_player.living_room_tv">Living room TV</button>
+    <button data-toggle="alarm_control_panel.laverna_alarm">Alarm</button>
+  </details>
+  <script type="module">
+    const params = new URLSearchParams(location.search);
+    const S = {};
+    const add = (id, state, attributes = {}) => (S[id] = { entity_id: id, state, attributes: { friendly_name: id.split('.')[1].replace(/_/g, ' '), ...attributes } });
+
+    ['light.kitchen_driver', 'light.hallway_lamp', 'light.landing_2', 'light.cabin_cam_light', 'light.front_light',
+     'light.left_up_cabin_light', 'light.right_up_cabin_light', 'light.left_down_cabin_light', 'light.right_down_cabin_light',
+     'light.shed_light_3', 'light.cabin_shed_leds_shed_led_strip'].forEach((l) => add(l, 'off'));
+    add('light.lamp', 'on', { brightness: 200, friendly_name: 'Lamp' });
+    add('light.ikea_of_sweden_tradfri_bulb_e27_ws_clear_806lm', 'on', { brightness: 120, color_temp_kelvin: 2400, friendly_name: 'Bed' });
+    add('light.kitchen_driver', 'on', { brightness: 255, color_temp_kelvin: 3500, friendly_name: 'Kitchen' });
+    ['cover.blind_1', 'cover.blind_2', 'cover.blind_3'].forEach((c) => add(c, 'open', { current_position: 100 }));
+    add('cover.blind_4', 'closed', { current_position: 0 });
+    ['binary_sensor.front_window_left', 'binary_sensor.front_window_right', 'binary_sensor.back_window', 'binary_sensor.back_window_bedroom',
+     'binary_sensor.office_window', 'binary_sensor.spare_room_window'].forEach((b) => add(b, 'off', { device_class: 'window' }));
+    ['binary_sensor.front_door', 'binary_sensor.back_door', 'binary_sensor.side_door'].forEach((b) => add(b, 'off', { device_class: 'door' }));
+    ['binary_sensor.doorbell_visitor', 'binary_sensor.doorbell_person', 'binary_sensor.doorbell_motion'].forEach((b) => add(b, 'off'));
+    add('binary_sensor.cabin_cam_motion', 'off', { device_class: 'motion' });
+    add('light.cabin_shed_leds_shed_led_strip', 'off', { friendly_name: 'Shed LEDs' });
+    add('media_player.cabin', 'off');
+    ['binary_sensor.laverna_hallway_md'].forEach((b) => add(b, 'off', { device_class: 'motion' }));
+    add('binary_sensor.kitchen_md', 'on', { device_class: 'motion' });
+    add('sensor.temp_sensor_temperature', '18.5', { unit_of_measurement: '°C', device_class: 'temperature' });
+    add('climate.kitchen_kitchen_thermostat', 'heat', { current_temperature: 19.6, temperature: 20.5, hvac_action: 'heating', friendly_name: 'Kitchen Thermostat' });
+    add('media_player.living_room_tv', 'off');
+    add('media_player.bedroom_tv', 'off');
+    // Dreame map camera, room outlines as reported by the real robot (mm)
+    const ROOMS = {
+      2: { room_id: 2, name: 'Living Room', x0: -3250, y0: 1050, x1: 200, y1: 6100, x: -1725, y: 3625 },
+      3: { room_id: 3, name: 'Hallway', x0: -5100, y0: 800, x1: -3250, y1: 5800, x: -3925, y: 3375 },
+      4: { room_id: 4, name: 'Dining Room', x0: -2450, y0: -3100, x1: 150, y1: 1050, x: -1075, y: -1025 },
+      5: { room_id: 5, name: 'Kitchen', x0: -4550, y0: -4200, x1: -2350, y1: 850, x: -3475, y: -1725 },
+      6: { room_id: 6, name: 'Downstairs Bathroom', x0: -5100, y0: 850, x1: -4350, y1: 1850, x: -4775, y: 1375 },
+    };
+    const CHARGER = { x: -164, y: 88, a: 182 };
+    add('camera.l40s_pro_ultra_map', 'idle', { map_id: 1, rooms: ROOMS, charger_position: CHARGER, vacuum_position: { ...CHARGER } });
+    add('vacuum.l40s_pro_ultra', 'docked', { battery: 100, cleaning_progress: 0, cleaned_area: 0, current_segment: 4 });
+
+    // Simulated cleaning run: lawnmower rows through each requested room, then back to the dock.
+    let route = [], timer = null;
+    function lawnmower(r) {
+      const pts = [], m = 300;
+      let flip = false;
+      for (let y = Math.min(r.y0, r.y1) + m; y <= Math.max(r.y0, r.y1) - m; y += 300) {
+        const a = Math.min(r.x0, r.x1) + m, b = Math.max(r.x0, r.x1) - m;
+        pts.push(...(flip ? [[b, y], [a, y]] : [[a, y], [b, y]]).map(([x, yy]) => ({ x, y: yy, seg: r.room_id })));
+        flip = !flip;
+      }
+      return pts;
+    }
+    function startClean(ids) {
+      route = ids.flatMap((id) => lawnmower(ROOMS[id]));
+      route.push({ ...CHARGER, seg: null, home: true });
+      set('vacuum.l40s_pro_ultra', 'cleaning', { segment_cleaning: true, active_segments: ids, completed_segments: [], current_segment: ids[0], cleaning_progress: 0, cleaned_area: 0 });
+      const total = route.length;
+      clearInterval(timer);
+      timer = setInterval(() => {
+        const pos = S['camera.l40s_pro_ultra_map'].attributes.vacuum_position;
+        const tgt = route[0];
+        if (!tgt) return;
+        const dx = tgt.x - pos.x, dy = tgt.y - pos.y, d = Math.hypot(dx, dy), step = Number(params.get('speed') || 120);
+        const a = (Math.atan2(dy, dx) * 180) / Math.PI;
+        const next = d <= step ? { x: tgt.x, y: tgt.y, a } : { x: pos.x + (dx / d) * step, y: pos.y + (dy / d) * step, a };
+        set('camera.l40s_pro_ultra_map', 'idle', { vacuum_position: next });
+        if (d <= step) {
+          const done = route.shift();
+          const va = S['vacuum.l40s_pro_ultra'].attributes;
+          if (route[0]?.home && !done.home) {
+            set('vacuum.l40s_pro_ultra', 'returning', { completed_segments: va.active_segments, cleaning_progress: 100 });
+          } else if (done.home) {
+            set('vacuum.l40s_pro_ultra', 'docked', { segment_cleaning: false });
+            set('camera.l40s_pro_ultra_map', 'idle', { vacuum_position: { ...CHARGER } });
+            clearInterval(timer);
+          } else if (route[0] && route[0].seg !== done.seg) {
+            set('vacuum.l40s_pro_ultra', 'cleaning', { completed_segments: [...va.completed_segments, done.seg], current_segment: route[0].seg });
+          }
+          const left = route.length;
+          set('vacuum.l40s_pro_ultra', S['vacuum.l40s_pro_ultra'].state, { cleaning_progress: Math.round((100 * (total - left)) / total), cleaned_area: Math.round((29 * (total - left)) / total), battery: 100 - Math.round((18 * (total - left)) / total) });
+        }
+        push();
+      }, 100);
+    }
+    add('alarm_control_panel.laverna_alarm', 'disarmed');
+    add('person.killian', 'home', { friendly_name: 'Killian' });
+    add('person.sinead', 'not_home', { friendly_name: 'Sinéad' });
+    add('weather.forecast_home', params.get('weather') || 'partlycloudy', { temperature: 14, temperature_unit: '°C', humidity: 81, wind_speed: 18 });
+    add('sun.sun', 'above_horizon', { elevation: 30, azimuth: 200, next_setting: new Date(Date.now() + 5 * 3600e3).toISOString() });
+
+    const card = document.querySelector('floorplan-3d-card');
+    const push = () => (card.hass = { states: { ...S }, callService, callWS: async () => ({}) });
+    const set = (id, state, attrs = {}) => {
+      S[id] = { ...S[id], state, attributes: { ...S[id].attributes, ...attrs } };
+    };
+    async function callService(domain, service, data = {}, target = {}, _notify, returnResponse) {
+      if (service === 'vacuum_clean_segment') {
+        startClean([].concat(data.segments));
+        push();
+        return;
+      }
+      if (service === 'get_forecasts') {
+        return { response: { 'weather.forecast_home': { forecast: [{ temperature: 16, templow: 9, precipitation_probability: 20 }] } } };
+      }
+      const ids = [].concat(data.entity_id || target.entity_id || []);
+      for (const id of ids) {
+        if (!S[id]) continue;
+        if (domain === 'cover') set(id, S[id].state === 'open' ? 'closed' : 'open', { current_position: S[id].state === 'open' ? 0 : 100 });
+        else if (service === 'turn_on') set(id, 'on', { brightness: 255 });
+        else if (service === 'turn_off') set(id, 'off');
+        else if (service === 'toggle') set(id, S[id].state === 'on' ? 'off' : 'on');
+      }
+      push();
+    }
+    document.addEventListener('hass-more-info', (e) => console.log('more-info', e.detail.entityId));
+
+    const wsel = document.getElementById('weather');
+    ['sunny', 'partlycloudy', 'cloudy', 'rainy', 'pouring', 'lightning-rainy', 'snowy', 'fog', 'clear-night', 'windy']
+      .forEach((w) => wsel.add(new Option(w, w, false, w === S['weather.forecast_home'].state)));
+    wsel.onchange = () => { set('weather.forecast_home', wsel.value); push(); };
+
+    const tsel = document.getElementById('time');
+    const setTime = (h) => {
+      const elev = { 12: 30, 19: 2, 23: -25 }[h];
+      set('sun.sun', elev > 0 ? 'above_horizon' : 'below_horizon', { elevation: elev, azimuth: { 12: 180, 19: 285, 23: 340 }[h] });
+    };
+    tsel.onchange = () => { setTime(tsel.value); push(); };
+    if (params.get('time')) { tsel.value = params.get('time'); setTime(tsel.value); }
+
+    const cycle = {
+      vacuum: ['cleaning', 'returning', 'docked'], media_player: ['playing', 'off'],
+      alarm_control_panel: ['armed_away', 'triggered', 'disarmed'], binary_sensor: ['on', 'off'],
+    };
+    document.querySelectorAll('[data-toggle]').forEach((b) => (b.onclick = () => {
+      const id = b.dataset.toggle, opts = cycle[id.split('.')[0]];
+      set(id, opts[(opts.indexOf(S[id].state) + 1) % opts.length]);
+      push();
+    }));
+    document.querySelectorAll('[data-lights]').forEach((b) => (b.onclick = () => {
+      const ids = b.dataset.lights.split(','), on = ids.some((i) => S[i].state === 'on');
+      callService('light', on ? 'turn_off' : 'turn_on', { entity_id: ids });
+    }));
+    document.getElementById('vacall').onclick = () => { startClean([3, 2, 4, 5, 6]); push(); };
+    for (const id of (params.get('on') || '').split(',').filter(Boolean)) set(id, S[id]?.state === 'docked' ? 'cleaning' : 'on', id === 'light.cabin_shed_leds_shed_led_strip' ? { rgb_color: [120, 90, 255] } : {});
+
+    const config = { height: '100vh' };
+    if (params.get('three')) config.three_url = params.get('three');
+    if (params.get('floor')) config.floor = params.get('floor');
+    await import('./floorplan-3d-card.js');
+    card.setConfig(config);
+    push();
+  </script>
+</body>
+</html>

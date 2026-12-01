@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Home Panel Demo</title>
+  <style>html, body { margin: 0; height: 100%; background: #111; } home-panel-card, lights-panel-card { display: block; height: 100vh; --hp-height: 100vh; }</style>
+</head>
+<body>
+  <script>document.write(`<${new URLSearchParams(location.search).get('card') || 'home-panel-card'}></${new URLSearchParams(location.search).get('card') || 'home-panel-card'}>`);</script>
+  <script type="module">
+    const params = new URLSearchParams(location.search);
+    const S = {};
+    const add = (id, state, attributes = {}, extra = {}) =>
+      (S[id] = { entity_id: id, state, attributes: { friendly_name: id.split('.')[1].replace(/_/g, ' '), ...attributes }, last_changed: new Date(Date.now() - 3600e3).toISOString(), ...extra });
+
+    const night = params.get('night') === '1';
+    add('sun.sun', night ? 'below_horizon' : 'above_horizon', { next_setting: new Date(Date.now() + 4 * 3600e3).toISOString(), next_rising: new Date(Date.now() + 9 * 3600e3).toISOString() });
+    add('person.killian', 'home', { friendly_name: 'Killian' });
+    add('person.sinead', 'not_home', { friendly_name: 'Sinéad' });
+    const art = (c) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10' fill='${c}'/><circle cx='5' cy='5' r='3' fill='rgba(255,255,255,.35)'/></svg>`)}`;
+    const music = params.get('music') === '1';
+    add('media_player.spotify_killian', music ? 'playing' : 'idle', {
+      friendly_name: 'Spotify Killian', source_list: ['Kitchen Echo Show', 'Living Room Echo', 'Killian’s S24'], source: music ? 'Kitchen Echo Show' : undefined,
+      media_title: music ? 'Northern Sky' : undefined, media_artist: music ? 'Nick Drake' : undefined, media_album_name: music ? 'Bryter Layter' : undefined,
+      media_duration: 225, media_position: 72, media_position_updated_at: new Date().toISOString(), volume_level: 0.4, shuffle: false,
+      entity_picture: music ? art('#7a5a3a') : undefined,
+    });
+    const playlists = [['Sunday Morning', '#c98a4b'], ['Dinner Party', '#5a3e6b'], ['Irish Trad', '#3f6b4a'], ['Focus', '#2f4f6b'], ['80s Hits', '#b5486a'], ['Chill', '#6b8aa0']]
+      .map(([title, c], i) => ({ title, can_play: true, media_content_id: `spotify:playlist:${i}`, media_content_type: 'spotify://playlist', thumbnail: art(c) }));
+    const callWS = async (msg) => {
+      if (msg.type !== 'media_player/browse_media') throw new Error('unsupported');
+      if (!msg.media_content_id) return { children: [{ title: 'Playlists', media_content_id: 'current_user_playlists', media_content_type: 'current_user_playlists' }, { title: 'Artists', media_content_id: 'a', media_content_type: 'a' }] };
+      return { children: playlists };
+    };
+    add('input_boolean.guest_mode', params.get('guests') === '1' ? 'on' : 'off', { friendly_name: 'Guest mode' });
+    add('input_boolean.bedroom_sleep_mode', params.get('sleep') === '1' ? 'on' : 'off', { friendly_name: 'Bedroom sleep mode' });
+    add('input_boolean.bedroom_motion_light_paused', 'off', { friendly_name: 'Bedroom motion light paused' });
+    add('alarm_control_panel.laverna_alarm', 'disarmed', { friendly_name: 'Laverna Alarm' });
+    add('binary_sensor.m4r_wan_status', 'on');
+    add('sensor.backup_last_successful_automatic_backup', 'unknown');
+    ['alexa_media_player_update', 'bubble_card_update', 'home_assistant_core_update'].forEach((u) => add(`update.${u}`, 'on'));
+    add('weather.forecast_home', params.get('weather') || 'partlycloudy', { temperature: 12, humidity: 59, wind_speed: 22.3, wind_speed_unit: 'km/h', uv_index: 0.6 });
+    add('climate.kitchen_kitchen_thermostat', 'heat', { current_temperature: 19.6, temperature: 20.5, hvac_action: 'heating' });
+    add('sensor.temp_sensor_temperature', '18.5');
+    add('sensor.temp_sensor_humidity', '65');
+    const dim = { supported_color_modes: ['brightness'] }, ct = { supported_color_modes: ['color_temp'], min_color_temp_kelvin: 2202, max_color_temp_kelvin: 4000 }, onoff = { supported_color_modes: ['onoff'] };
+    add('light.lamp', 'on', { ...dim, brightness: 200, friendly_name: 'Lamp' });
+    add('light.kitchen_driver', 'on', { ...dim, brightness: 255 });
+    add('light.hallway_lamp', params.get('alloff') ? 'off' : 'on', { ...ct, brightness: 90, color_temp_kelvin: 2700 });
+    add('light.ikea_of_sweden_tradfri_bulb_e27_ws_clear_806lm', 'off', ct);
+    add('light.landing_2', 'unavailable', ct);
+    ['left_up', 'left_down', 'right_up', 'right_down'].forEach((l, i) => add(`light.${l}_cabin_light`, i < 2 && !params.get('alloff') ? 'on' : 'off', { ...dim, brightness: i < 2 ? 180 : undefined }));
+    add('light.cabin_wall_lights', 'on', { ...dim, brightness: 180, entity_id: ['light.left_up_cabin_light', 'light.left_down_cabin_light', 'light.right_up_cabin_light', 'light.right_down_cabin_light'] });
+    add('light.shed_light_3', 'off', onoff);
+    add('light.cabin_shed_leds_shed_led_strip', 'on', { supported_color_modes: ['rgb'], brightness: 120, rgb_color: [255, 147, 41] });
+    add('light.cabin_cam_light', 'off', onoff);
+    add('light.shed_light_2', 'off', onoff);
+    add('light.front_light_2', 'off', onoff);
+    if (params.get('alloff')) ['light.lamp', 'light.kitchen_driver', 'light.cabin_shed_leds_shed_led_strip'].forEach((id) => (S[id].state = 'off'));
+    const syncGroup = () => {
+      const g = S['light.cabin_wall_lights'], ms = g.attributes.entity_id.map((m) => S[m]);
+      const on = ms.filter((m) => m.state === 'on');
+      S['light.cabin_wall_lights'] = { ...g, state: on.length ? 'on' : 'off', attributes: { ...g.attributes, brightness: on.length ? Math.round(on.reduce((a, m) => a + (m.attributes.brightness || 255), 0) / on.length) : null } };
+    };
+    syncGroup();
+    ['blind_1', 'blind_2', 'blind_3'].forEach((b) => add(`cover.${b}`, 'open', { current_position: 100 }));
+    add('cover.blind_4', 'closed', { current_position: 0 });
+    ['back_door', 'front_door', 'side_door', 'front_window_left', 'front_window_right', 'back_window', 'back_window_bedroom', 'office_window', 'spare_room_window']
+      .forEach((b) => add(`binary_sensor.${b}`, 'off'));
+    S['binary_sensor.front_door'].attributes.friendly_name = 'Cabin Door';
+    S['binary_sensor.side_door'].attributes.friendly_name = 'Shed Door';
+    ['doorbell_person', 'doorbell_motion', 'cabin_cam_motion', 'doorbell_visitor'].forEach((b) => add(`binary_sensor.${b}`, 'off'));
+    S['binary_sensor.cabin_cam_motion'].last_changed = new Date(Date.now() - 22 * 60e3).toISOString();
+    add('vacuum.l40s_pro_ultra', params.get('vac') || 'docked', { battery: 82, completed_segments: [3, 2] });
+    add('input_number.robot_vacuum_daily_progress', params.get('progress') || '45', { min: 0, max: 100 });
+    add('sensor.l40s_pro_ultra_current_room', 'Living Room');
+    add('input_datetime.bins_put_out', 'unknown');
+    add('todo.home_jobs', '2');
+    let jobs = params.get('jobs') === '0' ? [] : [
+      { uid: 'a', summary: 'Empty the dirty water tank', status: 'needs_action', description: 'Robot vacuum – Dirty Water Tank Status: Not installed or full' },
+      { uid: 'b', summary: 'Clean the vacuum sensors', status: 'needs_action', description: 'Robot vacuum – Sensor Dirty Left: 8' },
+    ];
+    add('camera.l40s_pro_ultra_map', 'idle', { access_token: 'demo', rooms: { 2: {}, 3: {}, 4: {}, 5: {}, 6: {} } });
+    add('camera.doorbell_fluent', 'idle', { access_token: 'demo' });
+    add('camera.cabin_cam_snapshot', 'idle', { access_token: 'demo' });
+    add('camera.cabin_cam_live_view', 'idle', { access_token: 'demo' });
+    const local = (ms) => { const d = new Date(ms); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19); };
+    add('sensor.tfi_gtfs_stop_1682', 'OK', { stop_name: 'Oaktree Green', arrivals: [
+      { headsign: 'Wilton Terrace', route: '37', real_time_arrival: local(Date.now() + 12.5 * 60e3), scheduled_arrival: local(Date.now() + 12 * 60e3) }] });
+    add('sensor.drive_to_work', '34', { duration: 26 });
+    for (const id of (params.get('on') || '').split(',').filter(Boolean)) S[id].state = 'on';
+
+    const hourly = Array.from({ length: 10 }, (_, i) => ({
+      datetime: new Date(Date.now() + i * 3600e3).toISOString(),
+      temperature: 12 - i * 0.6,
+      condition: ['partlycloudy', 'partlycloudy', 'cloudy', 'cloudy', 'rainy', 'rainy', 'cloudy', 'clear-night', 'clear-night', 'clear-night'][i],
+    }));
+    const tue = new Date(); tue.setDate(tue.getDate() + ((9 - tue.getDay()) % 7 || 7));
+    const iso = (d) => d.toISOString().slice(0, 10);
+    const tue2 = new Date(tue.getTime() + 7 * 86400e3);
+    async function callService(domain, service, data, target) {
+      if (service === 'get_forecasts') {
+        return { response: { 'weather.forecast_home': { forecast: data.type === 'hourly' ? hourly : [{ temperature: 14, templow: 8 }] } } };
+      }
+      if (service === 'get_events') {
+        return { response: { 'calendar.bins': { events: [{ start: iso(tue), end: iso(tue), summary: 'Black + Green bins' }, { start: iso(tue2), end: iso(tue2), summary: 'Black + Brown bins' }] } } };
+      }
+      if (domain === 'todo' && service === 'get_items') return { response: { 'todo.home_jobs': { items: jobs.filter((j) => j.status === 'needs_action') } } };
+      if (domain === 'todo' && service === 'update_item') {
+        jobs = jobs.map((j) => (j.uid === data.item ? { ...j, status: data.status } : j));
+        S['todo.home_jobs'] = { ...S['todo.home_jobs'], state: String(jobs.filter((j) => j.status === 'needs_action').length), last_updated: new Date().toISOString() };
+        push();
+        return;
+      }
+      if (domain === 'input_datetime') {
+        S[data.entity_id] = { ...S[data.entity_id], state: data.date };
+        push();
+        return;
+      }
+      if (domain === 'media_player') {
+        const m = S['media_player.spotify_killian'], a = { ...m.attributes };
+        if (service === 'select_source') a.source = data.source;
+        if (service === 'volume_set') a.volume_level = data.volume_level;
+        if (service === 'shuffle_set') a.shuffle = data.shuffle;
+        let st = m.state;
+        if (service === 'media_play_pause') st = st === 'playing' ? 'paused' : 'playing';
+        if (service === 'play_media') { st = 'playing'; const p = playlists.find((x) => x.media_content_id === data.media_content_id); Object.assign(a, { media_title: 'Track from ' + p.title, media_artist: 'Various', media_album_name: p.title, entity_picture: p.thumbnail, media_position: 0, media_position_updated_at: new Date().toISOString() }); }
+        S['media_player.spotify_killian'] = { ...m, state: st, attributes: a };
+        push();
+        return;
+      }
+      if (domain === 'light') {
+        let ids = [].concat(data?.entity_id || target?.entity_id || []);
+        const groupOn = (id) => S[id]?.state === 'on';
+        ids = ids.flatMap((id) => (id === 'light.cabin_wall_lights' ? S[id].attributes.entity_id.map((m) => [m, groupOn(id)]) : [[id, groupOn(id)]]));
+        for (const [id, wasOn] of ids) {
+          const st = S[id]; if (!st) continue;
+          const turnOn = service === 'turn_on' || (service === 'toggle' && !wasOn);
+          const a = { ...st.attributes };
+          if (turnOn) { if (data.brightness_pct) a.brightness = Math.round(data.brightness_pct * 2.55); else if (a.supported_color_modes?.[0] !== 'onoff') a.brightness = a.brightness || 255; if (data.color_temp_kelvin) a.color_temp_kelvin = data.color_temp_kelvin; if (data.rgb_color) a.rgb_color = data.rgb_color; }
+          S[id] = { ...st, state: turnOn ? 'on' : 'off', attributes: a };
+        }
+        syncGroup();
+        push();
+        return;
+      }
+      const ids = [].concat(data?.entity_id || target?.entity_id || []);
+      for (const id of ids) {
+        if (!S[id]) continue;
+        if (service === 'turn_on') S[id] = { ...S[id], state: 'on', attributes: { ...S[id].attributes, brightness: 255 } };
+        if (service === 'turn_off') S[id] = { ...S[id], state: 'off' };
+        if (service === 'toggle' && domain === 'input_boolean') S[id] = { ...S[id], state: S[id].state === 'on' ? 'off' : 'on' };
+        if (service === 'toggle' && domain === 'cover') S[id] = { ...S[id], state: S[id].state === 'open' ? 'closed' : 'open' };
+      }
+      push();
+    }
+    const card = document.querySelector(params.get('card') || 'home-panel-card');
+    const push = () => (card.hass = { states: { ...S }, callService, callWS });
+    await import('./home-panel-card.js');
+    card.setConfig({});
+    push();
+  </script>
+</body>
+</html>
