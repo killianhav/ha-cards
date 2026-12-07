@@ -28,7 +28,18 @@
     });
     const playlists = [['Sunday Morning', '#c98a4b'], ['Dinner Party', '#5a3e6b'], ['Irish Trad', '#3f6b4a'], ['Focus', '#2f4f6b'], ['80s Hits', '#b5486a'], ['Chill', '#6b8aa0']]
       .map(([title, c], i) => ({ title, can_play: true, media_content_id: `spotify:playlist:${i}`, media_content_type: 'spotify://playlist', thumbnail: art(c) }));
+    // the other tabs' cards, which the To do list reads (one plant, one contract, a robovac clean every day)
+    const today = new Date(); const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const tabs = { views: [
+      { path: 'plants', cards: [{ type: 'custom:plants-panel-card', rooms: [{ name: 'Bedroom', plants: [{ name: 'Ivy', icon: 'mdi:leaf', hash: '#plant-ivy', care: 'sensor.ivy_care',
+        buttons: [{ name: 'Watered', entity: 'input_datetime.ivy_last_watered', tap_action: { action: 'perform-action', perform_action: 'script.plant_log_care', data: { helper: ['input_datetime.ivy_last_watered'] } } }] }] }] }] },
+      { path: 'robovac', cards: [{ type: 'custom:robovac-panel-card', plans: { vacuum: { name: 'Everyday vacuum', rooms: 'Hallway, Living Room & Kitchen' } },
+        weekly: Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { plan: 'vacuum', window: '07:00–16:00' }])) }] },
+      { path: 'subscriptions', cards: [{ type: 'custom:subscriptions-panel-card', categories: [{ id: 'broadband', name: 'Broadband & TV', icon: 'mdi:router-wireless',
+        current: [{ name: 'Broadband & TV', end: 'input_datetime.virgin_media_contract_end', offer: 'input_text.virgin_media_best_offer' }] }] }] },
+    ] };
     const callWS = async (msg) => {
+      if (msg.type === 'lovelace/config') return tabs;
       if (msg.type !== 'media_player/browse_media') throw new Error('unsupported');
       if (!msg.media_content_id) return { children: [{ title: 'Playlists', media_content_id: 'current_user_playlists', media_content_type: 'current_user_playlists' }, { title: 'Artists', media_content_id: 'a', media_content_type: 'a' }] };
       return { children: playlists };
@@ -76,6 +87,13 @@
     add('input_number.robot_vacuum_daily_progress', params.get('progress') || '45', { min: 0, max: 100 });
     add('sensor.l40s_pro_ultra_current_room', 'Living Room');
     add('input_datetime.bins_put_out', 'unknown');
+    add('sensor.ivy_care', '💧 Water now · 1d overdue · Feeding paused until Mar');
+    add('input_datetime.ivy_last_watered', ymd(new Date(Date.now() - 8 * 86400e3)));
+    add('input_datetime.virgin_media_contract_end', ymd(new Date(Date.now() + 12 * 86400e3)));
+    add('input_text.virgin_media_best_offer', 'Sky 500Mb + TV €50/mo');
+    add('input_text.kitchen_todo_dismissed', '');
+    add('input_text.robot_vacuum_skipped_dates', '');
+    add('input_text.robot_vacuum_extra_cleans', '');
     add('todo.home_jobs', '2');
     let jobs = params.get('jobs') === '0' ? [] : [
       { uid: 'a', summary: 'Empty the dirty water tank', status: 'needs_action', description: 'Robot vacuum – Dirty Water Tank Status: Not installed or full' },

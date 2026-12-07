@@ -8,7 +8,7 @@
  *   # every entity below is optional and overridable – defaults match this house
  */
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const ICON = {
   music: "M21,3V15.5A3.5,3.5 0 0,1 17.5,19A3.5,3.5 0 0,1 14,15.5A3.5,3.5 0 0,1 17.5,12C18.04,12 18.55,12.12 19,12.34V6.47L9,8.6V17.5A3.5,3.5 0 0,1 5.5,21A3.5,3.5 0 0,1 2,17.5A3.5,3.5 0 0,1 5.5,14C6.04,14 6.55,14.12 7,14.34V6L21,3Z",
   play: "M8,5.14V19.14L19,12.14L8,5.14Z",
@@ -228,8 +228,14 @@ const DEFAULTS = {
   vacuum_skipped: 'input_text.robot_vacuum_skipped_dates', // YYYY-MM-DD dates the weekly clean is skipped
   vacuum_extras: 'input_text.robot_vacuum_extra_cleans', // YYYY-MM-DD|plan one-off cleans
   vacuum_view: 'robovac', // tap the vacuum row to open it (a hidden view)
-  jobs_todo: 'todo.home_jobs', // tick-off jobs (vacuum maintenance etc.)
+  jobs_todo: 'todo.home_jobs', // tick-off jobs (vacuum maintenance etc.), shown in the To do card
   bins_done: 'input_datetime.bins_put_out', // date of the collection the bins were put out for
+  // To do card: collects what needs doing from the other tabs (bins, plants, robovac, contracts, jobs).
+  // Plants, Subscriptions and Robovac are read from those views' own card config on this dashboard.
+  todo_dismissed: 'input_text.kitchen_todo_dismissed', // contract / robovac reminders ticked off (keys)
+  todo_contract_days: 30, // contracts ending within this many days show up
+  plants_view: 'plants',
+  subscriptions_view: 'subscriptions',
   climate: 'climate.kitchen_kitchen_thermostat',
   bedroom_temp: 'sensor.temp_sensor_temperature',
   bedroom_humidity: 'sensor.temp_sensor_humidity',
@@ -518,6 +524,7 @@ class HomePanelCard extends HTMLElement {
       this._daily = r?.[c.weather]?.forecast || [];
     } catch (e) { /* ignore */ }
     await this._fetchJobs();
+    await this._fetchTabs();
     if (c.bins_calendar) {
       try {
         const start = new Date();
@@ -544,6 +551,32 @@ class HomePanelCard extends HTMLElement {
     this._schedule(true);
   }
 
+  // the Plants, Subscriptions and Robovac cards' own config, so the To do card follows those tabs
+  async _fetchTabs() {
+    const h = this._hass;
+    if (!h?.callWS) return;
+    const dash = location.pathname.split('/').filter(Boolean)[0] || 'lovelace';
+    try {
+      const cfg = await h.callWS({ type: 'lovelace/config', url_path: dash === 'lovelace' ? null : dash });
+      const found = {};
+      const walk = (card) => {
+        if (!card || typeof card !== 'object') return;
+        if (typeof card.type === 'string' && card.type.startsWith('custom:') && !found[card.type]) found[card.type] = card;
+        arr(card.cards).forEach(walk);
+        if (card.card) walk(card.card);
+        arr(card.sections).forEach(walk);
+      };
+      arr(cfg?.views).forEach(walk);
+      this._tabs = {
+        plants: found['custom:plants-panel-card'] || null,
+        subs: found['custom:subscriptions-panel-card'] || null,
+        robovac: found['custom:robovac-panel-card'] || null,
+      };
+    } catch (e) {
+      this._tabs = this._tabs || {};
+    }
+  }
+
   /* ---------- render plumbing ---------- */
   _schedule(force) {
     if (this._pending && !force) return;
@@ -564,7 +597,7 @@ class HomePanelCard extends HTMLElement {
           </div>
           <div class="col">
             <section class="card" data-part="today"></section>
-            <section class="card" data-part="bins"></section>
+            <section class="card" data-part="todo"></section>
             <section class="card grow" data-part="lights"></section>
           </div>
           <div class="col">
@@ -645,7 +678,7 @@ class HomePanelCard extends HTMLElement {
     }
     this._applyTheme();
     this._set('top', this._top());
-    this._set('bins', this._binsCard());
+    this._set('todo', this._todoCard());
     this._set('home', this._home());
     this._set('today', this._today());
     this._set('lights', this._lights());
@@ -888,30 +921,248 @@ class HomePanelCard extends HTMLElement {
     return lightMembers(c.light_groups).includes(id);
   }
 
-  _binsCard() {
-    const ev = this._bins;
-    const hd = `<div class="hd"><span class="lbl">${svg(ICON.calendar)}Coming up</span><span class="muted">Bins</span></div>`;
-    if (!ev) return `${hd}<p class="muted pad">Loading collections…</p>`;
-    if (!ev.length) return `${hd}<p class="muted pad">No collections in the next few weeks.</p>`;
+  /* ---------- To do: everything that needs doing, collected from the other tabs ----------
+   * Bins (the evening before and the day), plants due water / feed / mowing, today's robovac clean,
+   * contracts ending within `todo_contract_days`, and open jobs from `jobs_todo`. The tick does the
+   * same thing as the matching button on that tab; tapping the row opens the tab. */
+  _todoItems() {
+    const h = this._hass, S = h.states, c = this._config, tabs = this._tabs || {};
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const doneFor = this._hass.states[this._config.bins_done]?.state || '';
-    const rows = ev.slice(0, 2).map((e, i) => {
-      const dateStr = String(e.start).slice(0, 10);
-      const d = new Date(`${dateStr}T00:00:00`);
-      const done = /^\d{4}-/.test(doneFor) && doneFor >= dateStr;
-      const days = Math.round((d - today) / 86400000);
-      const when = days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-      const bins = Object.keys(BIN_COLOURS).filter((k) => e.summary.toLowerCase().includes(k));
-      const icons = bins.map((b) => `<i class="bin" style="--c:${BIN_COLOURS[b]}">${svg(ICON.trash)}</i>`).join('');
-      const label = bins.length ? bins.map((b) => b[0].toUpperCase() + b.slice(1)).join(' + ') : esc(e.summary);
-      const hint = done ? '<strong>Out ✓</strong>' : days === 1 ? '<em>Put out tonight</em>' : days === 0 ? '<em>Collection today</em>' : `in ${days} days`;
-      const tick = i === 0 ? `<button class="tick ${done ? 'done' : ''}" data-act="bins" data-date="${dateStr}" title="${done ? 'Undo' : 'Bins are out'}">${svg(ICON.check)}</button>` : '';
-      return `<div class="binrow ${i === 0 ? 'next' : ''} ${days <= 1 && !done ? 'soon' : ''} ${done ? 'done' : ''}">
-        <div class="bins">${icons}</div>
-        <div class="bt"><b>${label}</b><small>${when} · ${hint}</small></div>${tick}</div>`;
+    const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const todayId = ymd(today);
+    const daysTo = (str) => Math.round((new Date(`${String(str).slice(0, 10)}T00:00:00`) - today) / 86400000);
+    const dayText = (d) => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    const dismissed = this._todoDismissed();
+    const items = [];
+
+    // bins: the evening before and the day itself, until ticked
+    const bins = (this._bins || []).filter((e) => daysTo(e.start) >= 0);
+    const doneFor = S[c.bins_done]?.state || '';
+    const binInfo = (e) => {
+      const kinds = Object.keys(BIN_COLOURS).filter((k) => String(e.summary).toLowerCase().includes(k));
+      return { kinds, label: kinds.length ? kinds.map((b) => b[0].toUpperCase() + b.slice(1)).join(' + ') : String(e.summary) };
+    };
+    let nextBins = null;
+    for (const e of bins) {
+      const date = String(e.start).slice(0, 10);
+      const out = /^\d{4}-/.test(doneFor) && doneFor >= date;
+      const days = daysTo(date);
+      if (out) continue;
+      if (days > 1) { nextBins = nextBins || { e, date, days }; continue; }
+      const { kinds, label } = binInfo(e);
+      const prev = doneFor;
+      items.push({
+        key: `b:${date}`, rank: days === 0 ? 0 : 1, order: 0,
+        icon: 'mdi:trash-can-outline', color: BIN_COLOURS[kinds[0]] || '#8d8d8d', bins: kinds,
+        title: `${label} bin${kinds.length > 1 ? 's' : ''} out`,
+        sub: days === 0 ? 'Collection today' : 'Collection tomorrow · put out tonight',
+        doneLabel: 'Bins are out',
+        done: () => h.callService('input_datetime', 'set_datetime', { entity_id: c.bins_done, date }),
+        undo: () => /^\d{4}-/.test(prev) && h.callService('input_datetime', 'set_datetime', { entity_id: c.bins_done, date: prev.slice(0, 10) }),
+      });
+    }
+    this._nextBins = nextBins ? { ...binInfo(nextBins.e), date: nextBins.date, days: nextBins.days } : null;
+
+    // plants: the same buttons as the plant's sheet on the Plants tab
+    const pc = tabs.plants;
+    if (pc) {
+      for (const room of arr(pc.rooms)) {
+        for (const p of arr(room.plants)) {
+          const care = S[p.care]?.state || '';
+          const water = /Water now|Water today|Mow now|Mow today/.test(care);
+          const feed = /Feed due/.test(care);
+          if (!water && !feed) continue;
+          const id = String(p.care).replace(/^sensor\./, '').replace(/_care$/, '');
+          const nick = S[p.nickname || `input_text.${id}_nickname`]?.state;
+          const name = nick && !['unknown', 'unavailable', ''].includes(nick) ? nick : p.name;
+          const btn = (re) => arr(p.buttons).find((b) => re.test(b.name || ''));
+          const wb = btn(/^(watered|mowed)$/i), fb = btn(/^fed$/i), bb = btn(/^both$/i);
+          const mow = /Mow/.test(care);
+          const runs = water && feed && bb ? [bb] : [water && wb, feed && fb].filter(Boolean);
+          if (!runs.length) continue;
+          const helpers = [...new Set(runs.flatMap((b) => arr(b.tap_action?.data?.helper || b.entity)))];
+          const prev = helpers.map((e) => [e, S[e]?.state]);
+          const parts = care.split(' · ').map((t) => t.replace(/^[^\p{L}\d]+/u, '').trim())
+            .filter((t) => /Water|Mow|Feed due|overdue/.test(t));
+          const overdue = /overdue|Water now|Mow now/.test(care);
+          const what = water && feed ? `${mow ? 'Mow' : 'Water'} & feed` : water ? (mow ? 'Mow' : 'Water') : 'Feed';
+          items.push({
+            key: `p:${id}`, rank: overdue ? 0 : 1, order: 2,
+            icon: p.icon || 'mdi:sprout', color: '#4f8a4b',
+            title: `${what} ${mow ? 'the ' + String(name).toLowerCase() : name}`,
+            sub: `${room.name} · ${parts.join(' · ') || care}`,
+            doneLabel: water && feed ? (mow ? 'Mowed and fed' : 'Watered and fed') : water ? (mow ? 'Mowed' : 'Watered') : 'Fed',
+            go: { view: c.plants_view, hash: p.hash },
+            done: () => Promise.all(runs.map((b) => this._runAction(b.tap_action))),
+            undo: () => Promise.all(prev.filter(([, v]) => /^\d{4}-\d{2}-\d{2}/.test(v || ''))
+              .map(([e, v]) => h.callService('input_datetime', 'set_datetime', { entity_id: e, date: v.slice(0, 10) }))),
+          });
+        }
+      }
+    }
+
+    // robovac: a clean planned for today that hasn't run yet
+    const rc = tabs.robovac;
+    const vac = S[c.vacuum];
+    if (rc && vac) {
+      const list = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+      const skipped = list(S[rc.skipped || c.vacuum_skipped]?.state);
+      const extra = list(S[rc.extras || c.vacuum_extras]?.state).find((x) => x.startsWith(`${todayId}|`));
+      const weekly = (rc.weekly || {})[['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][today.getDay()]];
+      const planId = extra ? extra.split('|')[1] || 'vacuum' : weekly && !skipped.includes(todayId) ? weekly.plan : null;
+      const pct = Number(S[rc.progress || c.vacuum_progress]?.state) || 0;
+      const busy = ['cleaning', 'returning'].includes(vac.state);
+      const key = `v:${todayId}`;
+      if (planId && pct < 100 && !busy && !dismissed.has(key)) {
+        const plan = (rc.plans || {})[planId] || { name: planId === 'deep' ? 'Deep clean' : 'Vacuum' };
+        const win = extra ? rc.extra_window : weekly?.window;
+        const op = extra ? ['remove', 'add'] : ['skip', 'unskip'];
+        const edit = (o) => h.callService('script', 'robot_vacuum_schedule_edit', { op: o, date: todayId, ...(extra ? { plan: planId } : {}) });
+        items.push({
+          key, rank: 1, order: 1,
+          icon: plan.icon || 'mdi:robot-vacuum', color: '#5f86b1',
+          title: `Clear the floors · ${plan.name} today`,
+          sub: `${win ? win + ' · ' : ''}${plan.rooms ? plan.rooms + ' · ' : ''}starts when the alarm is set to Away`,
+          doneLabel: 'Floors are clear',
+          go: { view: c.vacuum_view },
+          done: () => this._todoDismiss(key, true), undo: () => this._todoDismiss(key, false),
+          alt: { label: 'Skip', text: "Skipped today's clean", run: () => edit(op[0]), undo: () => edit(op[1]) },
+        });
+      }
+    }
+
+    // contracts ending soon (or just ended), from the Subscriptions tab
+    const sc = tabs.subs;
+    if (sc) {
+      for (const cat of arr(sc.categories)) {
+        for (const r of arr(cat.current)) {
+          if (r.rolling || !r.end) continue;
+          const m = String(S[r.end]?.state || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+          if (!m || +m[1] <= 2000) continue;
+          const date = m[0];
+          const days = daysTo(date);
+          if (days > (c.todo_contract_days ?? 30) || days < -30) continue;
+          const key = `s:${r.end.replace(/^input_datetime\./, '').replace(/_contract_end$/, '')}:${date}`;
+          if (dismissed.has(key)) continue;
+          const offer = r.offer ? S[r.offer]?.state : '';
+          const when = days < 0 ? `Ended ${-days} day${days === -1 ? '' : 's'} ago · out of contract` : days === 0 ? 'Contract ends today'
+            : `Contract ends in ${days} day${days === 1 ? '' : 's'} · ${dayText(new Date(`${date}T00:00:00`))}`;
+          items.push({
+            key, rank: days <= 0 ? 0 : days <= 7 ? 1 : 2, order: 4,
+            icon: r.icon || cat.icon || 'mdi:file-sign', color: '#c07a2c',
+            title: `Review ${r.name === cat.name ? r.name : `${cat.name} · ${r.name}`}`,
+            sub: `${when}${offer && !['unknown', 'unavailable'].includes(offer) ? ` · best offer: ${offer}` : ' · compare offers'}`,
+            doneLabel: 'Sorted',
+            go: { view: c.subscriptions_view, hash: cat.id ? `#sub-${cat.id}` : '' },
+            done: () => this._todoDismiss(key, true), undo: () => this._todoDismiss(key, false),
+          });
+        }
+      }
+    }
+
+    // open jobs (vacuum maintenance etc.)
+    for (const j of this._jobs || []) {
+      const due = j.due ? daysTo(j.due) : null;
+      items.push({
+        key: `j:${j.uid}`, rank: due == null ? 2 : due < 0 ? 0 : due === 0 ? 1 : 2, order: 3,
+        icon: 'mdi:clipboard-check-outline', color: '#9a7a52',
+        title: j.summary,
+        sub: [due == null ? '' : due < 0 ? `${-due}d overdue` : due === 0 ? 'Due today' : `Due ${dayText(new Date(`${String(j.due).slice(0, 10)}T00:00:00`))}`, j.description || ''].filter(Boolean).join(' · ') || 'Home job',
+        doneLabel: 'Done',
+        go: { nav: `/todo?entity_id=${c.jobs_todo}` },
+        done: () => h.callService('todo', 'update_item', { item: j.uid, status: 'completed' }, { entity_id: c.jobs_todo }),
+        undo: () => h.callService('todo', 'update_item', { item: j.uid, status: 'needs_action' }, { entity_id: c.jobs_todo }),
+      });
+    }
+
+    const hidden = this._todoHidden || new Map();
+    return items.filter((i) => !(hidden.get(i.key) > Date.now()))
+      .sort((a, b) => a.rank - b.rank || a.order - b.order || String(a.title).localeCompare(String(b.title)));
+  }
+
+  _todoCard() {
+    const items = this._todoItems();
+    this._todoMap = Object.fromEntries(items.map((i) => [i.key, i]));
+    const urgent = items.filter((i) => i.rank === 0).length;
+    const pill = items.length ? `<span class="pill ${urgent ? 'bad' : 'warn'}">${items.length} to do</span>` : '<span class="pill ok">All done</span>';
+    const hd = `<div class="hd"><span class="lbl">${svg(ICON.check)}To do</span>${pill}</div>`;
+    const u = this._todoUndo && Date.now() - this._todoUndo.t < 8000 ? this._todoUndo : null;
+    const undo = u ? `<div class="tdundo">${svg(ICON.check)}<span>${esc(u.text)}</span><button data-act="tundo">Undo</button></div>` : '';
+    const rows = items.map((i) => {
+      const chip = i.bins?.length
+        ? `<span class="tdbins">${i.bins.map((b) => `<i class="bin" style="--c:${BIN_COLOURS[b]}">${svg(ICON.trash)}</i>`).join('')}</span>`
+        : `<span class="tdi" style="--c:${i.color}"><ha-icon icon="${esc(i.icon)}"></ha-icon></span>`;
+      return `<div class="td r${i.rank}">
+        <button class="tdgo" data-act="tgo" data-key="${esc(i.key)}">${chip}<span class="tdt"><b>${esc(i.title)}</b><small>${esc(i.sub)}</small></span></button>
+        ${i.alt ? `<button class="tdalt" data-act="talt" data-key="${esc(i.key)}">${esc(i.alt.label)}</button>` : ''}
+        <button class="tick" data-act="tdone" data-key="${esc(i.key)}" title="${esc(i.doneLabel)}">${svg(ICON.check)}</button></div>`;
     }).join('');
-    return `${hd}${rows}`;
+    const empty = items.length ? '' : '<p class="muted pad">Nothing needs doing right now.</p>';
+    const nb = this._nextBins;
+    const foot = nb ? `<div class="tdfoot">${nb.kinds.map((b) => `<i class="dot" style="--c:${BIN_COLOURS[b]}"></i>`).join('')}<span>Next bins: <b>${esc(nb.label)}</b> · ${nb.days === 1 ? 'tomorrow' : new Date(`${nb.date}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</span></div>`
+      : '';
+    return `${hd}${undo}<div class="tdlist">${rows}${empty}</div>${foot}`;
+  }
+
+  _todoDismissed() {
+    const raw = this._hass.states[this._config.todo_dismissed]?.state || '';
+    return new Set(raw.split(',').map((x) => x.trim()).filter(Boolean));
+  }
+
+  // add / remove a reminder key; keys carry a date, and ones more than 40 days old are dropped
+  async _todoDismiss(key, add) {
+    const id = this._config.todo_dismissed;
+    if (!this._hass.states[id]) return;
+    const cutoff = new Date(Date.now() - 40 * 86400000).toISOString().slice(0, 10);
+    let keys = [...this._todoDismissed()].filter((k) => k !== key && (k.match(/\d{4}-\d{2}-\d{2}$/)?.[0] || '9') >= cutoff);
+    if (add) keys.push(key);
+    while (keys.join(',').length > 255) keys.shift();
+    await this._hass.callService('input_text', 'set_value', { entity_id: id, value: keys.join(',') });
+  }
+
+  // a Lovelace tap_action from another tab's button (perform-action / call-service)
+  _runAction(a) {
+    if (!a) return Promise.resolve();
+    const svc = a.perform_action || a.service;
+    if (!svc || !['perform-action', 'call-service'].includes(a.action)) return Promise.resolve();
+    const [d, s] = svc.split('.');
+    return this._hass.callService(d, s, a.data || a.service_data || {}, a.target);
+  }
+
+  async _todoAction(act, key) {
+    if (act === 'tundo') {
+      const u = this._todoUndo;
+      this._todoUndo = null;
+      if (u) {
+        if (u.key) this._todoHidden?.delete(u.key);
+        try { await u.fn(); } catch (e) { /* ignore */ }
+      }
+      this._schedule(true);
+      return;
+    }
+    const it = this._todoMap?.[key];
+    if (!it) return;
+    if (act === 'tgo') {
+      if (it.go?.nav) {
+        history.pushState(null, '', it.go.nav);
+        window.dispatchEvent(new CustomEvent('location-changed'));
+      } else if (it.go?.view) goView(`${it.go.view}${it.go.hash || ''}`, 'right');
+      return;
+    }
+    const run = act === 'talt' ? it.alt.run : it.done;
+    const undo = act === 'talt' ? it.alt.undo : it.undo;
+    this._todoHidden = this._todoHidden || new Map();
+    this._todoHidden.set(key, Date.now() + 20000); // hide straight away; HA's update keeps it hidden
+    this._todoUndo = { key, t: Date.now(), text: act === 'talt' ? it.alt.text : `${it.doneLabel} · ${it.title}`, fn: undo };
+    this._schedule(true);
+    try {
+      await run();
+    } catch (e) {
+      this._todoHidden.delete(key);
+      this._todoUndo = null;
+      this._schedule(true);
+    }
   }
 
   _home() {
@@ -979,14 +1230,8 @@ class HomePanelCard extends HTMLElement {
         <span class="av">${pic ? `<img src="${pic}" alt="">` : `<b>${esc(name[0])}</b>`}<i></i></span>
         <span><b>${esc(name)}</b><small>${esc(where)} · ${ago(s.last_changed).replace(' ago', '')}</small></span></button>`;
     }).join('');
-    const jobs = (this._jobs || []).filter((j) => !this._ticked?.has(j.uid));
-    const jobList = jobs.length ? `<div class="jobs">${jobs.slice(0, 3).map((j) => `<div class="job">
-        <button class="tick" data-act="job" data-uid="${esc(j.uid)}" title="Mark done">${svg(ICON.check)}</button>
-        <span><b>${esc(j.summary)}</b>${j.description ? `<small>${esc(j.description)}</small>` : ''}</span></div>`).join('')}
-        ${jobs.length > 3 ? `<button class="more" data-act="nav" data-path="/todo?entity_id=${c.jobs_todo}">+${jobs.length - 3} more</button>` : ''}</div>` : '';
-    const jobPill = jobs.length ? `<button class="pill warn" data-act="nav" data-path="/todo?entity_id=${c.jobs_todo}">${svg(ICON.alert)}${jobs.length} job${jobs.length > 1 ? 's' : ''}</button>` : '';
-    // the Home card has the full column height now (bins moved to the middle), so people always fit
-    return `<div class="hd"><span class="lbl">${svg(ICON.home)}Home</span>${jobPill}</div>${vac}${jobList}${alarm}<div class="people">${people}</div>`;
+    // open jobs from todo.home_jobs are listed in the To do card
+    return `<div class="hd"><span class="lbl">${svg(ICON.home)}Home</span></div>${vac}${alarm}<div class="people">${people}</div>`;
   }
 
   _today() {
@@ -1199,25 +1444,9 @@ class HomePanelCard extends HTMLElement {
         this._wrap.classList.toggle('dark', dark);
         break;
       }
-      case 'job': {
-        const uid = el.dataset.uid;
-        this._ticked = this._ticked || new Set();
-        this._ticked.add(uid); // hide straight away, the list refreshes when HA confirms
-        this._rendered.home = null;
-        this._schedule(true);
-        h.callService('todo', 'update_item', { item: uid, status: 'completed' }, { entity_id: c.jobs_todo });
+      case 'tdone': case 'talt': case 'tgo': case 'tundo':
+        this._todoAction(act, el.dataset.key);
         break;
-      }
-      case 'bins': {
-        const date = el.dataset.date;
-        const cur = h.states[c.bins_done]?.state || '';
-        const undo = /^\d{4}-/.test(cur) && cur >= date;
-        const prev = new Date(`${date}T00:00:00`);
-        prev.setDate(prev.getDate() - 7);
-        const value = undo ? `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-${String(prev.getDate()).padStart(2, '0')}` : date;
-        h.callService('input_datetime', 'set_datetime', { entity_id: c.bins_done, date: value });
-        break;
-      }
       case 'transport':
         goView(c.transport_view, 'left');
         break;
@@ -1786,6 +2015,7 @@ const PHONE_STYLE = `
   [data-part="today"] .hours { grid-template-columns:repeat(6, 1fr); }
   .vac .iconbtn.sm { width:36px; height:36px; }
   .tick { width:32px; height:32px; }
+  .card[data-part="todo"] { max-height:none; }
   .seg button { padding:7px 12px; }
   .psheet { left:10px; right:10px; width:auto; top:auto; bottom:calc(10px + env(safe-area-inset-bottom)); max-height:80%; overflow-y:auto; }
   .msheet { padding:10px 12px calc(12px + env(safe-area-inset-bottom)); gap:10px; }
@@ -1967,6 +2197,32 @@ svg { width:16px; height:16px; fill:currentColor; flex:none; }
 .prog.full .bar i { background:linear-gradient(90deg, #7fb07b, var(--ok)); }
 .prog.idle { margin-top:6px; }
 .jobs { display:flex; flex-direction:column; gap:6px; margin-top:10px; }
+/* To do */
+.card[data-part="todo"] { display:flex; flex-direction:column; max-height:52%; flex:none; }
+.card[data-part="todo"] .hd { flex:none; }
+.tdlist { display:flex; flex-direction:column; gap:6px; min-height:0; overflow-y:auto; scrollbar-width:none; overscroll-behavior:contain; }
+.tdlist::-webkit-scrollbar { display:none; }
+.td { display:flex; align-items:center; gap:8px; background:var(--chip); border-radius:12px; padding:6px 8px 6px 6px; border-left:3px solid var(--line); flex:none; }
+.td.r0 { border-left-color:var(--bad); } .td.r1 { border-left-color:var(--warn); }
+.tdgo { display:flex; align-items:center; gap:10px; flex:1; min-width:0; }
+.tdi { width:32px; height:32px; flex:none; border-radius:10px; display:flex; align-items:center; justify-content:center; color:#fff; background:var(--c); }
+.tdi ha-icon { --mdc-icon-size:18px; display:inline-flex; }
+.tdbins { display:flex; gap:3px; flex:none; }
+.tdbins .bin { width:22px; height:28px; border-radius:6px 6px 7px 7px; }
+.tdbins .bin svg { width:13px; height:13px; }
+.tdt { min-width:0; display:flex; flex-direction:column; }
+.tdt b { font-weight:600; font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tdt small { color:var(--muted); font-size:10.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.td.r0 .tdt small { color:var(--bad); }
+.td .tick { margin-left:0; }
+.tdalt { flex:none; font-size:11px; font-weight:600; color:var(--muted); padding:5px 9px; border-radius:999px; border:1px solid var(--line); background:var(--card); }
+.tdundo { display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--ok); background:color-mix(in srgb, var(--ok) 12%, transparent); border-radius:10px; padding:5px 6px 5px 9px; margin-bottom:6px; flex:none; }
+.tdundo svg { width:15px; height:15px; flex:none; }
+.tdundo span { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tdundo button { font-weight:600; color:var(--ink); padding:3px 10px; border-radius:999px; background:var(--card); border:1px solid var(--line); }
+.tdfoot { display:flex; align-items:center; gap:5px; margin-top:8px; padding-top:7px; border-top:1px solid var(--line); font-size:11px; color:var(--muted); flex:none; }
+.tdfoot .dot { width:9px; height:9px; border-radius:50%; background:var(--c); font-style:normal; }
+.tdfoot span { margin-left:3px; } .tdfoot b { color:var(--ink); font-weight:600; }
 .job { display:flex; align-items:center; gap:10px; background:var(--chip); border-radius:12px; padding:6px 10px; border-left:3px solid var(--warn); }
 .job .tick { margin-left:0; order:2; margin-left:auto; }
 .job span { min-width:0; }

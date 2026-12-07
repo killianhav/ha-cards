@@ -6,15 +6,28 @@ dark palette after sunset (tap the half-moon button to override).
 
 - **Top bar** – word of the day, who's home, a **Guests** toggle (`input_boolean.guest_mode`, highlighted when on), an *All clear* / *x open* / *Armed* status pill, clock.
 - **People pop-over** – tap the avatars for who's home (tap a person for their details) and two bedroom switches: **Sleep mode** (`input_boolean.bedroom_sleep_mode`, the bed light only gives a short dim glow when someone comes upstairs) and **Pause motion light** (`input_boolean.bedroom_motion_light_paused`, motion never turns it on; cleared at noon). A small moon (sleep) or pause mark (paused) shows beside the avatars while either is on. Closes itself after a minute.
-- **Coming up** – the next two bin collections from `calendar.bins` (colour-coded bins, *Put out
-  tonight* the evening before). Tick the next one when the bins are out; it is stored in
-  `input_datetime.bins_put_out` so every screen and phone sees it, and tapping again undoes it.
+- **To do** – everything that needs doing, collected from the other tabs, most urgent first (red edge =
+  overdue or today). Tap a row to open its tab; the tick does the same thing as that tab's button and
+  shows an *Undo* strip for 8 seconds.
+  - **Bins** (`calendar.bins`) the evening before and on the day; the tick stores the collection in
+    `input_datetime.bins_put_out`. A footer shows the next collection after that.
+  - **Plants** due water, feed or mowing (*Water now / today*, *Mow now / today*, *Feed due* on the
+    plant's care sensor); the tick runs that plant's own Watered / Fed / Both / Mowed button.
+  - **Robovac**: a weekly or one-off clean planned today that hasn't run; the tick (*floors are clear*)
+    hides it for the day, **Skip** skips it through `script.robot_vacuum_schedule_edit`.
+  - **Contracts** ending within `todo_contract_days` (30), or ended in the last 30 days; the tick
+    (*sorted*) hides that end date's reminder.
+  - **Jobs**: open items in `todo.home_jobs`; the tick completes them.
+
+  Plants, contracts and the robovac plan are read from the `plants-panel-card`,
+  `subscriptions-panel-card` and `robovac-panel-card` config on the same dashboard (`lovelace/config`),
+  so new ones show up with nothing to change here. Ticked robovac and contract reminders are kept in
+  `input_text.kitchen_todo_dismissed` (`todo_dismissed`) as dated keys; ones over 40 days old are dropped.
 - **Home** – robot vacuum (start/pause, dock, room progress) with a **today's clean** progress bar
   (`input_number.robot_vacuum_daily_progress`, reset at midnight, scheduled Tue/Thu/Sat, minus
   skipped dates in `vacuum_skipped` and plus one-off cleans in `vacuum_extras`). Tap the vacuum row
-  to open the hidden Robovac view (`vacuum_view`, default `robovac`), the open
-  jobs from `todo.home_jobs` with a tick to complete each one, alarm Off/Home/Away, and people
-  (hidden while there are jobs, to save space).
+  to open the hidden Robovac view (`vacuum_view`, default `robovac`), alarm Off/Home/Away, and people.
+  Open jobs from `todo.home_jobs` are in the To do card.
 - **Today** – current weather, high/low, sunrise/sunset, humidity/wind/UV, 8-hour forecast.
 - **Climate** – moved to its own Climate view (swipe left, or the thermometer tab on the right edge).
 - **Lights & blinds** – only the lights that are on (inside and out); tap the card for the Lights
