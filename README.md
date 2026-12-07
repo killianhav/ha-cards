@@ -10,10 +10,15 @@ https://cdn.jsdelivr.net/gh/killianhav/ha-cards@<commit>/floorplan-3d/floorplan-
 
 | Folder | Card | Dashboard screens |
 |--------|------|-------------------|
-| `home-panel/` | `home-panel-card`, `transport-panel-card`, `climate-panel-card`, `lights-panel-card` | Home, Transport, Climate, Lights |
+| `home-panel/` | `home-panel-card`, `transport-panel-card`, `climate-panel-card`, `lights-panel-card` | Home (with the To do list), Transport, Climate, Lights |
+| `plants/` | `plants-panel-card` | Plants |
+| `subscriptions/` | `subscriptions-panel-card` | Subscriptions |
+| `robovac/` | `robovac-panel-card` | Robovac |
+| `music/` | `spotify-player-card` | Music |
+| `deco-network/` | `deco-network-map-card` | Network map |
 | `floorplan-3d/` | `floorplan-3d-card` | 3D Home |
 
-Each folder has its own README and a `demo.html` that renders the card with made-up data.
+Each folder has its own README; `home-panel/` and `floorplan-3d/` also have a `demo.html` that renders the card with made-up data.
 This repo holds only card code; the dashboard config lives in Home Assistant.
 
 After changing a card: commit, push, then point the dashboard resource
